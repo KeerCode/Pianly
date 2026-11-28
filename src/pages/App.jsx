@@ -118,9 +118,10 @@ function App() {
   const [midiDevices, setMidiDevices] = useState([])
   const [selectedDeviceId, setSelectedDeviceId] = useState(null)
   const [anyOctave, setAnyOctave] = useState(false)
-  // Settings > Show Note Names (settings only for now: not yet wired to the hints bar or sheet)
+  // Settings > Show Note Names (setting only for now: not yet wired to the hints bar)
   const [showNoteNames, setShowNoteNames] = useStoredSetting('nf-sheet-note-names', true)
-  const [namePlace, setNamePlace] = useStoredSetting('nf-sheet-note-names-place', 'hints', ['hints', 'sheet', 'both'])
+  // Settings > Play correct notes (MIDI only: with the mic, the sound would be heard back as playing)
+  const [playCorrect, setPlayCorrect] = useStoredSetting('nf-sheet-play-correct', false)
   const [inputMode, setInputMode] = useState(() => isMobile ? 'mic' : (localStorage.getItem('nf-input') || 'midi'))
   const [autoscroll, setAutoscroll] = useState(true)
   const [modelLoading, setModelLoading] = useState(false)
@@ -152,6 +153,8 @@ function App() {
   const completedRef = useRef(false)
   const pausedRef = useRef(false)
   const anyOctaveRef = useRef(false)
+  const playCorrectRef = useRef(false)
+  const correctSoundsRef = useRef(new Map()) // note name -> stop() for a correct key's sound, until it is let go
   const modeRef = useRef('idle')
   const heldNotesRef = useRef(new Set())
   // Which notes of the current step have been played, and notes played early for
@@ -173,6 +176,7 @@ function App() {
   useEffect(() => { completedRef.current = completed }, [completed])
   useEffect(() => { pausedRef.current = paused }, [paused])
   useEffect(() => { anyOctaveRef.current = anyOctave }, [anyOctave])
+  useEffect(() => { playCorrectRef.current = playCorrect }, [playCorrect])
   useEffect(() => { modeRef.current = mode }, [mode])
   useEffect(() => { autoscrollRef.current = autoscroll }, [autoscroll])
   useEffect(() => { playbackSpeedRef.current = playbackSpeed }, [playbackSpeed])
@@ -625,8 +629,7 @@ function App() {
     // The current step is done and waiting out its time: only notes of the next
     // step matter, and they count as soon as the cursor gets there.
     if (stepWaitRef.current) {
-      stepGateRef.current.pressDuringWait(name, next?.notes, anyOct, now)
-      return
+      return stepGateRef.current.pressDuringWait(name, next?.notes, anyOct, now)
     }
 
     const r = stepGateRef.current.press(name, target.notes, next?.notes, anyOct, now)
@@ -650,10 +653,30 @@ function App() {
         }, HINT_DELAY_MS)
       }
     }
+    return r
   }, [playTargetHint, startStepWait])
+
+  // Settings > Play correct notes: a MIDI key that was right (this step, or the
+  // next one played early) sounds on the piano until it is let go.
+  const handleMidiPress = useCallback((note) => {
+    heldNotesRef.current.add(note)
+    setDetectedNote([...heldNotesRef.current].join(' + '))
+    const r = handlePress(note)
+    if (!playCorrectRef.current || !(r === 'complete' || r === 'building' || r === 'early')) return
+    const piano = toneSamplerRef.current
+    const midi = noteNameToMidi(note)
+    if (!piano || midi == null) return
+    correctSoundsRef.current.get(note)?.()
+    Tone.start().then(() => {
+      const stop = piano.start({ note: midi, velocity: 90, time: Tone.getContext().rawContext.currentTime })
+      correctSoundsRef.current.set(note, stop)
+    })
+  }, [handlePress])
 
   const handleNoteOff = useCallback((note) => {
     heldNotesRef.current.delete(note)
+    correctSoundsRef.current.get(note)?.()
+    correctSoundsRef.current.delete(note)
     setDetectedNote(heldNotesRef.current.size ? [...heldNotesRef.current].join(' + ') : null)
   }, [])
 
@@ -694,11 +717,7 @@ function App() {
     ;(async () => {
       const stop = await listenToDevice(
         selectedDeviceId,
-        (note) => {
-          heldNotesRef.current.add(note)
-          setDetectedNote([...heldNotesRef.current].join(' + '))
-          handlePress(note)
-        },
+        handleMidiPress,
         handleNoteOff,
       )
       if (cancelled) { stop?.(); return }
@@ -709,7 +728,7 @@ function App() {
     })()
 
     return () => { cancelled = true }
-  }, [selectedDeviceId, mode, inputMode, handlePress, handleNoteOff])
+  }, [selectedDeviceId, mode, inputMode, handleMidiPress, handleNoteOff])
 
   // Cleanup on unmount
   useEffect(() => {
@@ -767,6 +786,8 @@ function App() {
     clearTimeout(wrongTimerRef.current)
     wrongTimerRef.current = null
     heldNotesRef.current.clear()
+    for (const stop of correctSoundsRef.current.values()) stop()
+    correctSoundsRef.current.clear()
     resetStepState()
     stopToneListenLoop()
     Tone.getTransport().stop()
@@ -1054,11 +1075,7 @@ function App() {
       }
       const stop = await listenToDevice(
         selectedDeviceId,
-        (note) => {
-          heldNotesRef.current.add(note)
-          setDetectedNote([...heldNotesRef.current].join(' + '))
-          handlePress(note)
-        },
+        handleMidiPress,
         handleNoteOff,
       )
       if (stop) {
@@ -1752,6 +1769,20 @@ function App() {
                 </div>
               )}
 
+              {inputMode === 'midi' && (
+                <div className="mb-5">
+                  <button onClick={() => setPlayCorrect((v) => !v)} role="switch" aria-checked={playCorrect} className="flex items-center justify-between w-full p-3 rounded-xl transition-colors cursor-pointer" style={{border:'1px solid var(--border)'}}>
+                    <div className="text-left">
+                      <div className="text-sm font-medium" style={{color:'var(--ink)'}}>Play correct notes</div>
+                      <div className="text-xs mt-0.5" style={{color:'var(--sub)'}}>Hear the piano when you press the right key</div>
+                    </div>
+                    <div className="w-10 h-6 rounded-full relative transition-colors shrink-0" style={{background: playCorrect ? 'var(--accent)' : 'var(--panel)'}}>
+                      <div className={`absolute top-1 w-4 h-4 rounded-full bg-white transition-all ${playCorrect ? 'left-5' : 'left-1'}`} />
+                    </div>
+                  </button>
+                </div>
+              )}
+
               <div className="mb-5">
                 <button onClick={() => setAnyOctave((v) => !v)} className="flex items-center justify-between w-full p-3 rounded-xl transition-colors cursor-pointer" style={{border:'1px solid var(--border)'}}>
                   <div className="text-left">
@@ -1768,23 +1799,12 @@ function App() {
                 <button onClick={() => setShowNoteNames((v) => !v)} role="switch" aria-checked={showNoteNames} className="flex items-center justify-between w-full p-3 rounded-xl transition-colors cursor-pointer" style={{border:'1px solid var(--border)'}}>
                   <div className="text-left">
                     <div className="text-sm font-medium" style={{color:'var(--ink)'}}>Show Note Names</div>
-                    <div className="text-xs mt-0.5" style={{color:'var(--sub)'}}>Names like C4, E4 next to what you play</div>
+                    <div className="text-xs mt-0.5" style={{color:'var(--sub)'}}>Names like C4, E4 on the hints bar</div>
                   </div>
                   <div className="w-10 h-6 rounded-full relative transition-colors shrink-0" style={{background: showNoteNames ? 'var(--accent)' : 'var(--panel)'}}>
                     <div className={`absolute top-1 w-4 h-4 rounded-full bg-white transition-all ${showNoteNames ? 'left-5' : 'left-1'}`} />
                   </div>
                 </button>
-                {showNoteNames && (
-                  <div role="radiogroup" aria-label="Where to show note names" className="flex rounded-lg overflow-hidden text-sm font-medium mt-2" style={{border:'1px solid var(--border)'}}>
-                    {[['hints', 'Notes on hints bar'], ['sheet', 'Notes on sheet'], ['both', 'Both']].map(([v, text]) => (
-                      <button key={v} role="radio" aria-checked={namePlace === v} onClick={() => setNamePlace(v)}
-                        className="flex-1 px-2 py-2 transition-colors cursor-pointer"
-                        style={namePlace === v ? {background:'rgba(0,255,200,0.1)',color:'var(--ink)'} : {color:'var(--sub)'}}>
-                        {text}
-                      </button>
-                    ))}
-                  </div>
-                )}
               </div>
 
               {bpm != null && (
