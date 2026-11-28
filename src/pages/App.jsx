@@ -75,6 +75,8 @@ function injectSystemBreaksAtTimeSigChange(xmlStr) {
 }
 
 const HINT_DELAY_MS = 3000
+// Track colour of a settings switch that is off (the panel colour made it invisible)
+const SWITCH_OFF = 'oklch(0.36 0.02 270)'
 const MAX_WRONG_ATTEMPTS = 3
 
 
@@ -118,7 +120,7 @@ function App() {
   const [midiDevices, setMidiDevices] = useState([])
   const [selectedDeviceId, setSelectedDeviceId] = useState(null)
   const [anyOctave, setAnyOctave] = useState(false)
-  // Settings > Show Note Names (setting only for now: not yet wired to the hints bar)
+  // Settings > Show Note Names: the hints bar shows note names (target, what you play, the hint)
   const [showNoteNames, setShowNoteNames] = useStoredSetting('nf-sheet-note-names', true)
   // Settings > Play correct notes (MIDI only: with the mic, the sound would be heard back as playing)
   const [playCorrect, setPlayCorrect] = useStoredSetting('nf-sheet-play-correct', false)
@@ -154,6 +156,7 @@ function App() {
   const pausedRef = useRef(false)
   const anyOctaveRef = useRef(false)
   const playCorrectRef = useRef(false)
+  const showNoteNamesRef = useRef(true)
   const correctSoundsRef = useRef(new Map()) // note name -> stop() for a correct key's sound, until it is let go
   const modeRef = useRef('idle')
   const heldNotesRef = useRef(new Set())
@@ -177,6 +180,7 @@ function App() {
   useEffect(() => { pausedRef.current = paused }, [paused])
   useEffect(() => { anyOctaveRef.current = anyOctave }, [anyOctave])
   useEffect(() => { playCorrectRef.current = playCorrect }, [playCorrect])
+  useEffect(() => { showNoteNamesRef.current = showNoteNames }, [showNoteNames])
   useEffect(() => { modeRef.current = mode }, [mode])
   useEffect(() => { autoscrollRef.current = autoscroll }, [autoscroll])
   useEffect(() => { playbackSpeedRef.current = playbackSpeed }, [playbackSpeed])
@@ -650,6 +654,7 @@ function App() {
         wrongTimerRef.current = setTimeout(() => {
           wrongTimerRef.current = null
           setShowHint(true)
+          if (!showNoteNamesRef.current) playTargetHint()
         }, HINT_DELAY_MS)
       }
     }
@@ -1548,6 +1553,7 @@ function App() {
                       </div>
 
                       <div className="flex items-center gap-3">
+                        {showNoteNames && <>
                         <div className="text-center">
                           <div className="text-[10px] uppercase tracking-wider" style={{color:'var(--sub)'}}>Target</div>
                           <div className="text-lg font-bold font-mono leading-tight" style={{color:'var(--ink)'}}>{currentNoteDisplay}</div>
@@ -1558,11 +1564,12 @@ function App() {
                             {detectedNote ?? '---'}
                           </div>
                         </div>
+                        </>}
                         <div className="w-3 h-3 rounded-full shrink-0 transition-colors" style={{background: !detectedNote ? 'var(--panel)' : isMatch ? 'var(--accent)' : '#e07878'}} />
                       </div>
 
                       {intervalName && <div className="text-[10px] font-medium uppercase tracking-wider" style={{color:'var(--sub)'}}>{intervalName}</div>}
-                      {showHint && <div className="text-xs font-medium" style={{color:'var(--sub)'}}>Play {currentNoteDisplay}</div>}
+                      {showHint && <div className="text-xs font-medium" style={{color:'var(--sub)'}}>{showNoteNames ? `Play ${currentNoteDisplay}` : 'Hint: listen'}</div>}
                     </div>
 
                     <div className="text-right">
@@ -1776,7 +1783,7 @@ function App() {
                       <div className="text-sm font-medium" style={{color:'var(--ink)'}}>Play correct notes</div>
                       <div className="text-xs mt-0.5" style={{color:'var(--sub)'}}>Hear the piano when you press the right key</div>
                     </div>
-                    <div className="w-10 h-6 rounded-full relative transition-colors shrink-0" style={{background: playCorrect ? 'var(--accent)' : 'var(--panel)'}}>
+                    <div className="w-10 h-6 rounded-full relative transition-colors shrink-0" style={{background: playCorrect ? 'var(--accent)' : SWITCH_OFF}}>
                       <div className={`absolute top-1 w-4 h-4 rounded-full bg-white transition-all ${playCorrect ? 'left-5' : 'left-1'}`} />
                     </div>
                   </button>
@@ -1789,7 +1796,7 @@ function App() {
                     <div className="text-sm font-medium" style={{color:'var(--ink)'}}>Any octave</div>
                     <div className="text-xs mt-0.5" style={{color:'var(--sub)'}}>C3 matches target C4, etc.</div>
                   </div>
-                  <div className="w-10 h-6 rounded-full relative transition-colors" style={{background: anyOctave ? 'var(--accent)' : 'var(--panel)'}}>
+                  <div className="w-10 h-6 rounded-full relative transition-colors" style={{background: anyOctave ? 'var(--accent)' : SWITCH_OFF}}>
                     <div className={`absolute top-1 w-4 h-4 rounded-full bg-white transition-all ${anyOctave ? 'left-5' : 'left-1'}`} />
                   </div>
                 </button>
@@ -1801,7 +1808,7 @@ function App() {
                     <div className="text-sm font-medium" style={{color:'var(--ink)'}}>Show Note Names</div>
                     <div className="text-xs mt-0.5" style={{color:'var(--sub)'}}>Names like C4, E4 on the hints bar</div>
                   </div>
-                  <div className="w-10 h-6 rounded-full relative transition-colors shrink-0" style={{background: showNoteNames ? 'var(--accent)' : 'var(--panel)'}}>
+                  <div className="w-10 h-6 rounded-full relative transition-colors shrink-0" style={{background: showNoteNames ? 'var(--accent)' : SWITCH_OFF}}>
                     <div className={`absolute top-1 w-4 h-4 rounded-full bg-white transition-all ${showNoteNames ? 'left-5' : 'left-1'}`} />
                   </div>
                 </button>
@@ -1853,7 +1860,7 @@ function App() {
                     <div className="text-sm font-medium" style={{color:'var(--ink)'}}>Autoscroll</div>
                     <div className="text-xs mt-0.5" style={{color:'var(--sub)'}}>Keep the current bar visible during playback</div>
                   </div>
-                  <div className="w-10 h-6 rounded-full relative transition-colors" style={{background: autoscroll ? 'var(--accent)' : 'var(--panel)'}}>
+                  <div className="w-10 h-6 rounded-full relative transition-colors" style={{background: autoscroll ? 'var(--accent)' : SWITCH_OFF}}>
                     <div className={`absolute top-1 w-4 h-4 rounded-full bg-white transition-all ${autoscroll ? 'left-5' : 'left-1'}`} />
                   </div>
                 </button>
