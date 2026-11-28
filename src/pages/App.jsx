@@ -6,6 +6,7 @@ import * as Tone from 'tone'
 import { SplendidGrandPiano } from 'smplr'
 import { DEMO_PIECES, loadDemoScore } from '../data/demoScores'
 import { noteNameToMidi, getInterval } from '../utils/noteConversion'
+import { useStoredSetting } from '../lib/storedSetting'
 import { getSavedFolder, pickFolder } from '../lib/scoreFolder'
 import { isMobile } from '../lib/platform'
 import { enableMidi, listenToDevice, notesMatch, onDevicesChanged } from '../input/midiInput'
@@ -117,6 +118,9 @@ function App() {
   const [midiDevices, setMidiDevices] = useState([])
   const [selectedDeviceId, setSelectedDeviceId] = useState(null)
   const [anyOctave, setAnyOctave] = useState(false)
+  // Settings > Show Note Names (settings only for now: not yet wired to the hints bar or sheet)
+  const [showNoteNames, setShowNoteNames] = useStoredSetting('nf-sheet-note-names', true)
+  const [namePlace, setNamePlace] = useStoredSetting('nf-sheet-note-names-place', 'hints', ['hints', 'sheet', 'both'])
   const [inputMode, setInputMode] = useState(() => isMobile ? 'mic' : (localStorage.getItem('nf-input') || 'midi'))
   const [autoscroll, setAutoscroll] = useState(true)
   const [modelLoading, setModelLoading] = useState(false)
@@ -1758,6 +1762,29 @@ function App() {
                     <div className={`absolute top-1 w-4 h-4 rounded-full bg-white transition-all ${anyOctave ? 'left-5' : 'left-1'}`} />
                   </div>
                 </button>
+              </div>
+
+              <div className="mb-5">
+                <button onClick={() => setShowNoteNames((v) => !v)} role="switch" aria-checked={showNoteNames} className="flex items-center justify-between w-full p-3 rounded-xl transition-colors cursor-pointer" style={{border:'1px solid var(--border)'}}>
+                  <div className="text-left">
+                    <div className="text-sm font-medium" style={{color:'var(--ink)'}}>Show Note Names</div>
+                    <div className="text-xs mt-0.5" style={{color:'var(--sub)'}}>Names like C4, E4 next to what you play</div>
+                  </div>
+                  <div className="w-10 h-6 rounded-full relative transition-colors shrink-0" style={{background: showNoteNames ? 'var(--accent)' : 'var(--panel)'}}>
+                    <div className={`absolute top-1 w-4 h-4 rounded-full bg-white transition-all ${showNoteNames ? 'left-5' : 'left-1'}`} />
+                  </div>
+                </button>
+                {showNoteNames && (
+                  <div role="radiogroup" aria-label="Where to show note names" className="flex rounded-lg overflow-hidden text-sm font-medium mt-2" style={{border:'1px solid var(--border)'}}>
+                    {[['hints', 'Notes on hints bar'], ['sheet', 'Notes on sheet'], ['both', 'Both']].map(([v, text]) => (
+                      <button key={v} role="radio" aria-checked={namePlace === v} onClick={() => setNamePlace(v)}
+                        className="flex-1 px-2 py-2 transition-colors cursor-pointer"
+                        style={namePlace === v ? {background:'rgba(0,255,200,0.1)',color:'var(--ink)'} : {color:'var(--sub)'}}>
+                        {text}
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
 
               {bpm != null && (

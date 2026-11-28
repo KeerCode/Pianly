@@ -11,6 +11,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import Background from '../Background'
 import { midiToNoteName, noteNameToMidi } from '../utils/noteConversion'
+import { useStoredSetting } from '../lib/storedSetting'
 
 // Preset swatches used on mobile, where the native colour dialog would pull
 // the system bars in and reflow the page.
@@ -35,6 +36,37 @@ function ColorSwatches({ value, onChange }) {
         />
       ))}
     </div>
+  )
+}
+
+/** A row of mutually exclusive options (one is always picked). */
+function Segmented({ options, value, onChange, disabled = false, label }) {
+  return (
+    <div role="radiogroup" aria-label={label} aria-disabled={disabled || undefined}
+      className="flex rounded-lg overflow-hidden text-xs font-medium"
+      style={{border:'1px solid var(--border)', opacity: disabled ? 0.4 : 1}}>
+      {options.map(([v, text, title]) => (
+        <button key={v} type="button" role="radio" aria-checked={value === v} title={title}
+          disabled={disabled} onClick={() => onChange(v)}
+          className="flex-1 px-2.5 py-1.5 transition-colors cursor-pointer disabled:cursor-not-allowed"
+          style={value === v ? {background:'rgba(0,255,200,0.12)',color:'var(--accent)'} : {color:'var(--sub)'}}>
+          {text}
+        </button>
+      ))}
+    </div>
+  )
+}
+
+/** On/off switch row. */
+function Toggle({ on, onChange, label }) {
+  return (
+    <button type="button" role="switch" aria-checked={on} onClick={() => onChange(!on)}
+      className="flex items-center justify-between w-full gap-3 cursor-pointer">
+      <span className="text-xs font-medium" style={{color:'var(--ink)'}}>{label}</span>
+      <span className="w-9 h-5 rounded-full relative transition-colors shrink-0" style={{background: on ? 'var(--accent)' : 'var(--panel)', border:'1px solid var(--border)'}}>
+        <span className={`absolute top-0.5 w-3.5 h-3.5 rounded-full bg-white transition-all ${on ? 'left-[18px]' : 'left-0.5'}`} />
+      </span>
+    </button>
   )
 }
 
@@ -78,6 +110,29 @@ function darkenColor(hex, factor) {
   const g = parseInt(hex.slice(3, 5), 16)
   const b = parseInt(hex.slice(5, 7), 16)
   return `#${Math.round(r*factor).toString(16).padStart(2,'0')}${Math.round(g*factor).toString(16).padStart(2,'0')}${Math.round(b*factor).toString(16).padStart(2,'0')}`
+}
+
+/**
+ * A note name on a piano key, anchored at its bottom edge. Uses one line
+ * ("C♯4") when it fits the key, otherwise pitch over octave, so it stays
+ * readable on narrow (black) keys.
+ */
+function drawKeyName(ctx, name, cx, bottomY, maxW, color) {
+  const m = name.match(/^([A-G])([#b]?)(-?\d+)$/)
+  const pitch = m ? m[1] + (m[2] === '#' ? '♯' : m[2] === 'b' ? '♭' : '') : name
+  const octave = m ? m[3] : ''
+  ctx.fillStyle = color
+  ctx.textAlign = 'center'; ctx.textBaseline = 'bottom'
+  let size = Math.max(6, Math.min(11, Math.floor(maxW * 0.5)))
+  ctx.font = `600 ${size}px system-ui, sans-serif`
+  if (ctx.measureText(pitch + octave).width <= maxW - 2) {
+    ctx.fillText(pitch + octave, cx, bottomY)
+    return
+  }
+  size = Math.max(6, Math.min(11, Math.floor(maxW * 0.62)))
+  ctx.font = `600 ${size}px system-ui, sans-serif`
+  ctx.fillText(octave, cx, bottomY)
+  ctx.fillText(pitch, cx, bottomY - size - 1)
 }
 
 // ---------------------------------------------------------------------------
@@ -136,6 +191,10 @@ function createSynth() {
 const DEFAULT_RIGHT_COLOR = '#3b82f6'
 const DEFAULT_LEFT_COLOR  = '#22c55e'
 const DEFAULT_PLAYBACK_SPEED = 1.0
+// Settings > Show Note Names
+const NAME_PLACES = ['keyboard', 'falling', 'both']   // where the names go
+const KEY_NAME_SCOPES = ['used', 'all']               // on the keyboard: keys in use, or every key
+const KEY_LABEL_MODES = ['all', 'c3', 'none']         // C markers, when names are not on the keyboard
 const FALL_PX_PER_SEC = 200   // pixels per second of SCORE time; the speed setting changes how
                               // fast score time passes, so bars fall slower/faster, same length
 const REWIND_MS = 160         // how long the sheet takes to ease back to a missed note
@@ -163,8 +222,12 @@ export default function Visualizer() {
   const [playbackSpeed, setPlaybackSpeed] = useState(DEFAULT_PLAYBACK_SPEED)
   const [rightColor, setRightColor] = useState(DEFAULT_RIGHT_COLOR)
   const [leftColor, setLeftColor] = useState(DEFAULT_LEFT_COLOR)
-  const [showNoteNames, setShowNoteNames] = useState(true)
-  const [showKeyLabels, setShowKeyLabels] = useState(true)
+  const [showNoteNames, setShowNoteNames] = useStoredSetting('nf-vis-note-names', true)
+  const [namePlace, setNamePlace] = useStoredSetting('nf-vis-note-names-place', 'falling', NAME_PLACES)
+  const [keyNameScope, setKeyNameScope] = useStoredSetting('nf-vis-note-names-keys', 'used', KEY_NAME_SCOPES)
+  const [keyLabels, setKeyLabels] = useStoredSetting('nf-vis-key-labels', 'all', KEY_LABEL_MODES)
+  // The C markers make way for the note names when those are on the keyboard.
+  const namesOnKeyboard = showNoteNames && namePlace !== 'falling'
   const [soundEnabled, setSoundEnabled] = useState(true)
 
   // ── Practice mode state ───────────────────────────────────────────────────
@@ -184,7 +247,7 @@ export default function Visualizer() {
   const playedNotesRef = useRef(new Set())
   // elapsed / pausedAt are SCORE seconds; they advance at `speed` per real second.
   const playStateRef   = useRef({ playing: false, startTime: 0, elapsed: 0, pausedAt: 0, audioStartTime: null, speed: 1 })
-  const settingsRef    = useRef({ playbackSpeed: DEFAULT_PLAYBACK_SPEED, rightColor: DEFAULT_RIGHT_COLOR, leftColor: DEFAULT_LEFT_COLOR, showNoteNames: true, showKeyLabels: true, soundEnabled: true })
+  const settingsRef    = useRef({ playbackSpeed: DEFAULT_PLAYBACK_SPEED, rightColor: DEFAULT_RIGHT_COLOR, leftColor: DEFAULT_LEFT_COLOR, showNoteNames: true, namePlace: 'falling', keyNameScope: 'used', keyLabels: 'all', soundEnabled: true })
 
   // Practice refs (read inside draw loop — must be refs not state)
   // The gate owns key state and progress (see src/practice/practiceGate.js). The
@@ -209,8 +272,8 @@ export default function Visualizer() {
 
   // ── Sync settings ref ─────────────────────────────────────────────────────
   useEffect(() => {
-    settingsRef.current = { playbackSpeed, rightColor, leftColor, showNoteNames, showKeyLabels, soundEnabled }
-  }, [playbackSpeed, rightColor, leftColor, showNoteNames, showKeyLabels, soundEnabled])
+    settingsRef.current = { playbackSpeed, rightColor, leftColor, showNoteNames, namePlace, keyNameScope, keyLabels, soundEnabled }
+  }, [playbackSpeed, rightColor, leftColor, showNoteNames, namePlace, keyNameScope, keyLabels, soundEnabled])
 
   // ── Sync practiceMode ref ─────────────────────────────────────────────────
   useEffect(() => { practiceModeRef.current = practiceMode }, [practiceMode])
@@ -422,7 +485,9 @@ export default function Visualizer() {
     }
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
 
-    const { playbackSpeed: speed, rightColor: rColor, leftColor: lColor, showNoteNames: showNames, showKeyLabels: showLabels, soundEnabled: sound } = settingsRef.current
+    const { playbackSpeed: speed, rightColor: rColor, leftColor: lColor, showNoteNames, namePlace, keyNameScope, keyLabels, soundEnabled: sound } = settingsRef.current
+    const namesOnBars = showNoteNames && namePlace !== 'keyboard'
+    const namesOnKeys = showNoteNames && namePlace !== 'falling'
     const ps = playStateRef.current
 
     if (ps.playing) {
@@ -590,7 +655,7 @@ export default function Visualizer() {
           ctx.fillStyle = key.black ? colorDark : color
           ctx.beginPath(); ctx.roundRect(barX, drawTop, barW, drawH, 3); ctx.fill()
 
-          if (showNames && drawH > 16) {
+          if (namesOnBars && drawH > 16) {
             ctx.fillStyle = '#ffffff'
             ctx.font = `bold ${Math.min(Math.floor(barW * 0.45), 11)}px system-ui, sans-serif`
             ctx.textAlign = 'center'; ctx.textBaseline = 'middle'
@@ -598,7 +663,7 @@ export default function Visualizer() {
           }
 
           if (barBottom >= keyboardTop - 2 && barTop < keyboardTop) {
-            activeKeys[midi] = { color, dark: colorDark }
+            activeKeys[midi] = { color, dark: colorDark, name: noteName }
           }
         }
       }
@@ -609,6 +674,20 @@ export default function Visualizer() {
     const heldMidi = heldMidiRef.current
     const practicePaused = practicePausedRef.current
     const targetMidi = targetMidiRef.current
+
+    // Names to draw on the keys (Show Note Names > on the keyboard). Keys a
+    // bar is on use the score's spelling (B♭ stays B♭); others use flats.
+    let keyNames = null
+    if (namesOnKeys) {
+      keyNames = new Map()
+      if (keyNameScope === 'all') {
+        for (let m = FIRST_MIDI; m <= LAST_MIDI; m++) keyNames.set(m, midiToNoteName(m))
+      } else {
+        for (const m of heldMidi) keyNames.set(m, midiToNoteName(m))
+        if (practMode && practicePaused) for (const m of targetMidi) keyNames.set(m, midiToNoteName(m))
+      }
+      for (const m in activeKeys) keyNames.set(Number(m), activeKeys[m].name)
+    }
 
     // Divider
     ctx.fillStyle = '#333'
@@ -644,7 +723,11 @@ export default function Visualizer() {
         ctx.strokeRect(key.x + 1.5, keyboardTop + 1.5, key.width - 3.5, whiteKeyH - 3)
       }
 
-      if (showLabels && midi % 12 === 0) {
+      if (keyNames) {
+        const name = keyNames.get(midi)
+        if (name) drawKeyName(ctx, name, key.x + key.width / 2, keyboardTop + whiteKeyH - 4, key.width - 1,
+          keyFill === '#f5f5f5' ? '#555' : keyFill === '#eab308' ? '#1a1a1a' : '#ffffff')
+      } else if ((keyLabels === 'all' && midi % 12 === 0) || (keyLabels === 'c3' && midi === 60)) {
         const octave = Math.floor(midi / 12) - 2
         ctx.fillStyle = active ? '#ffffffaa' : '#666'
         ctx.font = `${Math.min(Math.floor(whiteW * 0.5), 11)}px system-ui, sans-serif`
@@ -679,6 +762,10 @@ export default function Visualizer() {
         ctx.lineWidth = 2.5
         ctx.strokeRect(key.x + 1.25, keyboardTop + 1.25, key.width - 2.5, blackKeyH - 2.5)
       }
+
+      const name = keyNames?.get(midi)
+      if (name) drawKeyName(ctx, name, key.x + key.width / 2, keyboardTop + blackKeyH - 3, key.width,
+        keyFill === '#1a1a1a' ? '#bbbbbb' : '#ffffff')
     }
 
     animRef.current = requestAnimationFrame(draw)
@@ -699,7 +786,7 @@ export default function Visualizer() {
       if (animRef.current) cancelAnimationFrame(animRef.current)
       animRef.current = requestAnimationFrame(draw)
     }
-  }, [playbackSpeed, rightColor, leftColor, showNoteNames, showKeyLabels, draw, timeline])
+  }, [playbackSpeed, rightColor, leftColor, showNoteNames, namePlace, keyNameScope, keyLabels, draw, timeline])
 
   // ── Playback handlers ─────────────────────────────────────────────────────
   function resetPracticeState() {
@@ -1004,7 +1091,7 @@ export default function Visualizer() {
         {/* ── Settings panel ──────────────────────────────────────────────── */}
         {showSettings && (
           <div className="px-4 sm:px-6 py-4 shrink-0" style={{borderBottom:'1px solid var(--border)',background:'oklch(0.12 0.025 270 / 0.8)'}}>
-            <div className="max-w-2xl mx-auto grid grid-cols-2 sm:grid-cols-4 gap-4">
+            <div className="max-w-2xl mx-auto grid grid-cols-2 sm:grid-cols-3 gap-4">
               <div>
                 <label className="text-[10px] uppercase tracking-wider font-medium mb-1.5 block" style={{color:'var(--sub)'}}>
                   Speed: {Math.round(playbackSpeed * 100)}%
@@ -1033,17 +1120,29 @@ export default function Visualizer() {
                     />
                 }
               </div>
+            </div>
+
+            {/* Note names and key labels */}
+            <div className="max-w-2xl mx-auto mt-4 pt-4 grid sm:grid-cols-2 gap-4" style={{borderTop:'1px solid var(--border)'}}>
               <div className="flex flex-col gap-2">
-                <button onClick={() => setShowNoteNames(v => !v)}
-                  className="text-xs px-3 py-1.5 rounded-lg cursor-pointer transition-colors"
-                  style={showNoteNames ? {border:'1px solid var(--accent)',color:'var(--accent)'} : {border:'1px solid var(--border)',color:'var(--sub)'}}>
-                  Note Names {showNoteNames ? 'ON' : 'OFF'}
-                </button>
-                <button onClick={() => setShowKeyLabels(v => !v)}
-                  className="text-xs px-3 py-1.5 rounded-lg cursor-pointer transition-colors"
-                  style={showKeyLabels ? {border:'1px solid var(--accent)',color:'var(--accent)'} : {border:'1px solid var(--border)',color:'var(--sub)'}}>
-                  Key Labels {showKeyLabels ? 'ON' : 'OFF'}
-                </button>
+                <label className="text-[10px] uppercase tracking-wider font-medium block" style={{color:'var(--sub)'}}>Note Names</label>
+                <Toggle label="Show Note Names" on={showNoteNames} onChange={setShowNoteNames} />
+                {showNoteNames && (
+                  <Segmented label="Where to show note names" value={namePlace} onChange={setNamePlace}
+                    options={[['keyboard', 'Notes on keyboard'], ['falling', 'Notes on falling notes'], ['both', 'Both']]} />
+                )}
+                {namesOnKeyboard && (
+                  <Segmented label="Which keys get names" value={keyNameScope} onChange={setKeyNameScope}
+                    options={[['used', 'Only keys in use', 'Keys a note is on, keys you hold, and the key practice is waiting for'], ['all', 'Every key']]} />
+                )}
+              </div>
+              <div className="flex flex-col gap-2">
+                <label className="text-[10px] uppercase tracking-wider font-medium block" style={{color:'var(--sub)'}}>Key Labels</label>
+                <Segmented label="Key labels" value={keyLabels} onChange={setKeyLabels} disabled={namesOnKeyboard}
+                  options={[['all', "All C's"], ['c3', 'C3 only', 'Middle C'], ['none', 'None']]} />
+                {namesOnKeyboard && (
+                  <p className="text-[11px]" style={{color:'var(--sub)'}}>Off while note names are on the keyboard.</p>
+                )}
               </div>
             </div>
 
