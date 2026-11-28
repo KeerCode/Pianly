@@ -1250,9 +1250,10 @@ function App() {
                 {label:'Sheet Practice', action: ()=>setShowSheetPicker(true), delay:'0.3s'},
                 {label:'Visualizer', action: ()=>{window.location.hash='/visualizer'}, delay:'0.35s'},
                 {label:'Read Practice', action: ()=>{window.location.hash='/read-practice'}, delay:'0.4s'},
-                {label:'Convert Files', action: ()=>{window.location.hash='/converter'}, delay:'0.45s'},
-              ].map(({label, action, delay}) => (
-                <button key={label} onClick={action} style={{padding:'clamp(14px,2.2vh,28px) clamp(10px,1.5vw,24px)',background:'var(--accent)',color:'#000',border:'none',borderRadius:'clamp(8px,0.8vw,12px)',fontWeight:700,fontSize:'clamp(11px,1.2vw,15px)',cursor:'pointer',fontFamily:"'Sora',sans-serif",boxShadow:'0 8px 24px rgba(0,255,200,.3)',animation:`slideInRight 0.6s ease-out ${delay} both`,transition:'all 0.2s'}}
+                {label:'Ear Practice', action: ()=>{window.location.hash='/ear-practice'}, delay:'0.42s'},
+                {label:'Convert Files', action: ()=>{window.location.hash='/converter'}, delay:'0.45s', wide: true},
+              ].map(({label, action, delay, wide}) => (
+                <button key={label} onClick={action} style={{gridColumn: wide ? 'span 2' : undefined,padding:'clamp(14px,2.2vh,28px) clamp(10px,1.5vw,24px)',background:'var(--accent)',color:'#000',border:'none',borderRadius:'clamp(8px,0.8vw,12px)',fontWeight:700,fontSize:'clamp(11px,1.2vw,15px)',cursor:'pointer',fontFamily:"'Sora',sans-serif",boxShadow:'0 8px 24px rgba(0,255,200,.3)',animation:`slideInRight 0.6s ease-out ${delay} both`,transition:'all 0.2s'}}
                   onMouseEnter={e=>{e.currentTarget.style.boxShadow='0 12px 32px rgba(0,255,200,.4)';e.currentTarget.style.transform='translateY(-2px) scale(1.04)'}}
                   onMouseLeave={e=>{e.currentTarget.style.boxShadow='0 8px 24px rgba(0,255,200,.3)';e.currentTarget.style.transform='translateY(0) scale(1)'}}>
                   {label}

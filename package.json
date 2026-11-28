@@ -10,6 +10,7 @@
     "preview": "vite preview",
     "test:practice": "node tools/practiceGateTest.mjs",
     "test:pace": "node tools/paceTest.mjs",
+    "test:ear": "node tools/earTargetsTest.mjs",
     "tauri": "tauri",
     "tauri:mic": "tauri build --debug --bundles app && codesign --force --sign - --entitlements src-tauri/Entitlements.plist src-tauri/target/debug/bundle/macos/Pianly.app && open src-tauri/target/debug/bundle/macos/Pianly.app"
   },
