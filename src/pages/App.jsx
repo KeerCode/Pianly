@@ -124,6 +124,7 @@ function App() {
   const [showNoteNames, setShowNoteNames] = useStoredSetting('nf-sheet-note-names', true)
   // Settings > Play correct notes (MIDI only: with the mic, the sound would be heard back as playing)
   const [playCorrect, setPlayCorrect] = useStoredSetting('nf-sheet-play-correct', false)
+  const [playWrong, setPlayWrong] = useStoredSetting('nf-sheet-play-wrong', false) // with it: every key sounds
   const [inputMode, setInputMode] = useState(() => isMobile ? 'mic' : (localStorage.getItem('nf-input') || 'midi'))
   const [autoscroll, setAutoscroll] = useState(true)
   const [modelLoading, setModelLoading] = useState(false)
@@ -156,8 +157,9 @@ function App() {
   const pausedRef = useRef(false)
   const anyOctaveRef = useRef(false)
   const playCorrectRef = useRef(false)
+  const playWrongRef = useRef(false)
   const showNoteNamesRef = useRef(true)
-  const correctSoundsRef = useRef(new Map()) // note name -> stop() for a correct key's sound, until it is let go
+  const keySoundsRef = useRef(new Map()) // note name -> stop() for a pressed key's sound, until it is let go
   const modeRef = useRef('idle')
   const heldNotesRef = useRef(new Set())
   // Which notes of the current step have been played, and notes played early for
@@ -180,6 +182,7 @@ function App() {
   useEffect(() => { pausedRef.current = paused }, [paused])
   useEffect(() => { anyOctaveRef.current = anyOctave }, [anyOctave])
   useEffect(() => { playCorrectRef.current = playCorrect }, [playCorrect])
+  useEffect(() => { playWrongRef.current = playWrong }, [playWrong])
   useEffect(() => { showNoteNamesRef.current = showNoteNames }, [showNoteNames])
   useEffect(() => { modeRef.current = mode }, [mode])
   useEffect(() => { autoscrollRef.current = autoscroll }, [autoscroll])
@@ -662,26 +665,29 @@ function App() {
   }, [playTargetHint, startStepWait])
 
   // Settings > Play correct notes: a MIDI key that was right (this step, or the
-  // next one played early) sounds on the piano until it is let go.
+  // next one played early) sounds on the piano until it is let go. With
+  // "Play wrong notes too", every key sounds.
   const handleMidiPress = useCallback((note) => {
     heldNotesRef.current.add(note)
     setDetectedNote([...heldNotesRef.current].join(' + '))
     const r = handlePress(note)
-    if (!playCorrectRef.current || !(r === 'complete' || r === 'building' || r === 'early')) return
+    if (!playCorrectRef.current) return
+    const correct = r === 'complete' || r === 'building' || r === 'early'
+    if (!correct && !playWrongRef.current) return
     const piano = toneSamplerRef.current
     const midi = noteNameToMidi(note)
     if (!piano || midi == null) return
-    correctSoundsRef.current.get(note)?.()
+    keySoundsRef.current.get(note)?.()
     Tone.start().then(() => {
       const stop = piano.start({ note: midi, velocity: 90, time: Tone.getContext().rawContext.currentTime })
-      correctSoundsRef.current.set(note, stop)
+      keySoundsRef.current.set(note, stop)
     })
   }, [handlePress])
 
   const handleNoteOff = useCallback((note) => {
     heldNotesRef.current.delete(note)
-    correctSoundsRef.current.get(note)?.()
-    correctSoundsRef.current.delete(note)
+    keySoundsRef.current.get(note)?.()
+    keySoundsRef.current.delete(note)
     setDetectedNote(heldNotesRef.current.size ? [...heldNotesRef.current].join(' + ') : null)
   }, [])
 
@@ -791,8 +797,8 @@ function App() {
     clearTimeout(wrongTimerRef.current)
     wrongTimerRef.current = null
     heldNotesRef.current.clear()
-    for (const stop of correctSoundsRef.current.values()) stop()
-    correctSoundsRef.current.clear()
+    for (const stop of keySoundsRef.current.values()) stop()
+    keySoundsRef.current.clear()
     resetStepState()
     stopToneListenLoop()
     Tone.getTransport().stop()
@@ -1787,6 +1793,17 @@ function App() {
                       <div className={`absolute top-1 w-4 h-4 rounded-full bg-white transition-all ${playCorrect ? 'left-5' : 'left-1'}`} />
                     </div>
                   </button>
+                  {playCorrect && (
+                    <button onClick={() => setPlayWrong((v) => !v)} role="switch" aria-checked={playWrong} className="flex items-center justify-between w-full p-3 mt-2 rounded-xl transition-colors cursor-pointer" style={{border:'1px solid var(--border)'}}>
+                      <div className="text-left">
+                        <div className="text-sm font-medium" style={{color:'var(--ink)'}}>Play wrong notes too</div>
+                        <div className="text-xs mt-0.5" style={{color:'var(--sub)'}}>Hear every key you press, right or wrong</div>
+                      </div>
+                      <div className="w-10 h-6 rounded-full relative transition-colors shrink-0" style={{background: playWrong ? 'var(--accent)' : SWITCH_OFF}}>
+                        <div className={`absolute top-1 w-4 h-4 rounded-full bg-white transition-all ${playWrong ? 'left-5' : 'left-1'}`} />
+                      </div>
+                    </button>
+                  )}
                 </div>
               )}
 
