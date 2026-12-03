@@ -4,6 +4,7 @@ import './index.css'
 import App from './pages/App.jsx'
 import Visualizer from './pages/Visualizer.jsx'
 import ReadPractice from './pages/ReadPractice.jsx'
+import EarPractice from './pages/EarPractice.jsx'
 import Converter from './pages/Converter.jsx'
 import FolderLibrary from './pages/FolderLibrary.jsx'
 import Library from './pages/Library.jsx'
@@ -20,6 +21,7 @@ function Router() {
 
   if (route === '#/visualizer')      return <Visualizer />
   if (route === '#/read-practice')   return <ReadPractice />
+  if (route === '#/ear-practice')    return <EarPractice />
   if (route === '#/converter')       return <Converter />
   if (route === '#/folder-library')  return <FolderLibrary />
   if (route === '#/library')         return <Library />

@@ -6,6 +6,7 @@ import * as Tone from 'tone'
 import { SplendidGrandPiano } from 'smplr'
 import { DEMO_PIECES, loadDemoScore } from '../data/demoScores'
 import { noteNameToMidi, getInterval } from '../utils/noteConversion'
+import { useStoredSetting } from '../lib/storedSetting'
 import { getSavedFolder, pickFolder } from '../lib/scoreFolder'
 import { isMobile } from '../lib/platform'
 import { enableMidi, listenToDevice, notesMatch, onDevicesChanged } from '../input/midiInput'
@@ -74,6 +75,8 @@ function injectSystemBreaksAtTimeSigChange(xmlStr) {
 }
 
 const HINT_DELAY_MS = 3000
+// Track colour of a settings switch that is off (the panel colour made it invisible)
+const SWITCH_OFF = 'oklch(0.36 0.02 270)'
 const MAX_WRONG_ATTEMPTS = 3
 
 
@@ -117,6 +120,11 @@ function App() {
   const [midiDevices, setMidiDevices] = useState([])
   const [selectedDeviceId, setSelectedDeviceId] = useState(null)
   const [anyOctave, setAnyOctave] = useState(false)
+  // Settings > Show Note Names: the hints bar shows note names (target, what you play, the hint)
+  const [showNoteNames, setShowNoteNames] = useStoredSetting('nf-sheet-note-names', true)
+  // Settings > Play correct notes (MIDI only: with the mic, the sound would be heard back as playing)
+  const [playCorrect, setPlayCorrect] = useStoredSetting('nf-sheet-play-correct', false)
+  const [playWrong, setPlayWrong] = useStoredSetting('nf-sheet-play-wrong', false) // with it: every key sounds
   const [inputMode, setInputMode] = useState(() => isMobile ? 'mic' : (localStorage.getItem('nf-input') || 'midi'))
   const [autoscroll, setAutoscroll] = useState(true)
   const [modelLoading, setModelLoading] = useState(false)
@@ -148,6 +156,10 @@ function App() {
   const completedRef = useRef(false)
   const pausedRef = useRef(false)
   const anyOctaveRef = useRef(false)
+  const playCorrectRef = useRef(false)
+  const playWrongRef = useRef(false)
+  const showNoteNamesRef = useRef(true)
+  const keySoundsRef = useRef(new Map()) // note name -> stop() for a pressed key's sound, until it is let go
   const modeRef = useRef('idle')
   const heldNotesRef = useRef(new Set())
   // Which notes of the current step have been played, and notes played early for
@@ -169,6 +181,9 @@ function App() {
   useEffect(() => { completedRef.current = completed }, [completed])
   useEffect(() => { pausedRef.current = paused }, [paused])
   useEffect(() => { anyOctaveRef.current = anyOctave }, [anyOctave])
+  useEffect(() => { playCorrectRef.current = playCorrect }, [playCorrect])
+  useEffect(() => { playWrongRef.current = playWrong }, [playWrong])
+  useEffect(() => { showNoteNamesRef.current = showNoteNames }, [showNoteNames])
   useEffect(() => { modeRef.current = mode }, [mode])
   useEffect(() => { autoscrollRef.current = autoscroll }, [autoscroll])
   useEffect(() => { playbackSpeedRef.current = playbackSpeed }, [playbackSpeed])
@@ -621,8 +636,7 @@ function App() {
     // The current step is done and waiting out its time: only notes of the next
     // step matter, and they count as soon as the cursor gets there.
     if (stepWaitRef.current) {
-      stepGateRef.current.pressDuringWait(name, next?.notes, anyOct, now)
-      return
+      return stepGateRef.current.pressDuringWait(name, next?.notes, anyOct, now)
     }
 
     const r = stepGateRef.current.press(name, target.notes, next?.notes, anyOct, now)
@@ -643,13 +657,37 @@ function App() {
         wrongTimerRef.current = setTimeout(() => {
           wrongTimerRef.current = null
           setShowHint(true)
+          if (!showNoteNamesRef.current) playTargetHint()
         }, HINT_DELAY_MS)
       }
     }
+    return r
   }, [playTargetHint, startStepWait])
+
+  // Settings > Play correct notes: a MIDI key that was right (this step, or the
+  // next one played early) sounds on the piano until it is let go. With
+  // "Play wrong notes too", every key sounds.
+  const handleMidiPress = useCallback((note) => {
+    heldNotesRef.current.add(note)
+    setDetectedNote([...heldNotesRef.current].join(' + '))
+    const r = handlePress(note)
+    if (!playCorrectRef.current) return
+    const correct = r === 'complete' || r === 'building' || r === 'early'
+    if (!correct && !playWrongRef.current) return
+    const piano = toneSamplerRef.current
+    const midi = noteNameToMidi(note)
+    if (!piano || midi == null) return
+    keySoundsRef.current.get(note)?.()
+    Tone.start().then(() => {
+      const stop = piano.start({ note: midi, velocity: 90, time: Tone.getContext().rawContext.currentTime })
+      keySoundsRef.current.set(note, stop)
+    })
+  }, [handlePress])
 
   const handleNoteOff = useCallback((note) => {
     heldNotesRef.current.delete(note)
+    keySoundsRef.current.get(note)?.()
+    keySoundsRef.current.delete(note)
     setDetectedNote(heldNotesRef.current.size ? [...heldNotesRef.current].join(' + ') : null)
   }, [])
 
@@ -690,11 +728,7 @@ function App() {
     ;(async () => {
       const stop = await listenToDevice(
         selectedDeviceId,
-        (note) => {
-          heldNotesRef.current.add(note)
-          setDetectedNote([...heldNotesRef.current].join(' + '))
-          handlePress(note)
-        },
+        handleMidiPress,
         handleNoteOff,
       )
       if (cancelled) { stop?.(); return }
@@ -705,7 +739,7 @@ function App() {
     })()
 
     return () => { cancelled = true }
-  }, [selectedDeviceId, mode, inputMode, handlePress, handleNoteOff])
+  }, [selectedDeviceId, mode, inputMode, handleMidiPress, handleNoteOff])
 
   // Cleanup on unmount
   useEffect(() => {
@@ -763,6 +797,8 @@ function App() {
     clearTimeout(wrongTimerRef.current)
     wrongTimerRef.current = null
     heldNotesRef.current.clear()
+    for (const stop of keySoundsRef.current.values()) stop()
+    keySoundsRef.current.clear()
     resetStepState()
     stopToneListenLoop()
     Tone.getTransport().stop()
@@ -1050,11 +1086,7 @@ function App() {
       }
       const stop = await listenToDevice(
         selectedDeviceId,
-        (note) => {
-          heldNotesRef.current.add(note)
-          setDetectedNote([...heldNotesRef.current].join(' + '))
-          handlePress(note)
-        },
+        handleMidiPress,
         handleNoteOff,
       )
       if (stop) {
@@ -1218,9 +1250,10 @@ function App() {
                 {label:'Sheet Practice', action: ()=>setShowSheetPicker(true), delay:'0.3s'},
                 {label:'Visualizer', action: ()=>{window.location.hash='/visualizer'}, delay:'0.35s'},
                 {label:'Read Practice', action: ()=>{window.location.hash='/read-practice'}, delay:'0.4s'},
-                {label:'Convert Files', action: ()=>{window.location.hash='/converter'}, delay:'0.45s'},
-              ].map(({label, action, delay}) => (
-                <button key={label} onClick={action} style={{padding:'clamp(14px,2.2vh,28px) clamp(10px,1.5vw,24px)',background:'var(--accent)',color:'#000',border:'none',borderRadius:'clamp(8px,0.8vw,12px)',fontWeight:700,fontSize:'clamp(11px,1.2vw,15px)',cursor:'pointer',fontFamily:"'Sora',sans-serif",boxShadow:'0 8px 24px rgba(0,255,200,.3)',animation:`slideInRight 0.6s ease-out ${delay} both`,transition:'all 0.2s'}}
+                {label:'Ear Practice', action: ()=>{window.location.hash='/ear-practice'}, delay:'0.42s'},
+                {label:'Convert Files', action: ()=>{window.location.hash='/converter'}, delay:'0.45s', wide: true},
+              ].map(({label, action, delay, wide}) => (
+                <button key={label} onClick={action} style={{gridColumn: wide ? 'span 2' : undefined,padding:'clamp(14px,2.2vh,28px) clamp(10px,1.5vw,24px)',background:'var(--accent)',color:'#000',border:'none',borderRadius:'clamp(8px,0.8vw,12px)',fontWeight:700,fontSize:'clamp(11px,1.2vw,15px)',cursor:'pointer',fontFamily:"'Sora',sans-serif",boxShadow:'0 8px 24px rgba(0,255,200,.3)',animation:`slideInRight 0.6s ease-out ${delay} both`,transition:'all 0.2s'}}
                   onMouseEnter={e=>{e.currentTarget.style.boxShadow='0 12px 32px rgba(0,255,200,.4)';e.currentTarget.style.transform='translateY(-2px) scale(1.04)'}}
                   onMouseLeave={e=>{e.currentTarget.style.boxShadow='0 8px 24px rgba(0,255,200,.3)';e.currentTarget.style.transform='translateY(0) scale(1)'}}>
                   {label}
@@ -1527,6 +1560,7 @@ function App() {
                       </div>
 
                       <div className="flex items-center gap-3">
+                        {showNoteNames && <>
                         <div className="text-center">
                           <div className="text-[10px] uppercase tracking-wider" style={{color:'var(--sub)'}}>Target</div>
                           <div className="text-lg font-bold font-mono leading-tight" style={{color:'var(--ink)'}}>{currentNoteDisplay}</div>
@@ -1537,11 +1571,12 @@ function App() {
                             {detectedNote ?? '---'}
                           </div>
                         </div>
+                        </>}
                         <div className="w-3 h-3 rounded-full shrink-0 transition-colors" style={{background: !detectedNote ? 'var(--panel)' : isMatch ? 'var(--accent)' : '#e07878'}} />
                       </div>
 
                       {intervalName && <div className="text-[10px] font-medium uppercase tracking-wider" style={{color:'var(--sub)'}}>{intervalName}</div>}
-                      {showHint && <div className="text-xs font-medium" style={{color:'var(--sub)'}}>Play {currentNoteDisplay}</div>}
+                      {showHint && <div className="text-xs font-medium" style={{color:'var(--sub)'}}>{showNoteNames ? `Play ${currentNoteDisplay}` : 'Hint: listen'}</div>}
                     </div>
 
                     <div className="text-right">
@@ -1748,14 +1783,51 @@ function App() {
                 </div>
               )}
 
+              {inputMode === 'midi' && (
+                <div className="mb-5">
+                  <button onClick={() => setPlayCorrect((v) => !v)} role="switch" aria-checked={playCorrect} className="flex items-center justify-between w-full p-3 rounded-xl transition-colors cursor-pointer" style={{border:'1px solid var(--border)'}}>
+                    <div className="text-left">
+                      <div className="text-sm font-medium" style={{color:'var(--ink)'}}>Play correct notes</div>
+                      <div className="text-xs mt-0.5" style={{color:'var(--sub)'}}>Hear the piano when you press the right key</div>
+                    </div>
+                    <div className="w-10 h-6 rounded-full relative transition-colors shrink-0" style={{background: playCorrect ? 'var(--accent)' : SWITCH_OFF}}>
+                      <div className={`absolute top-1 w-4 h-4 rounded-full bg-white transition-all ${playCorrect ? 'left-5' : 'left-1'}`} />
+                    </div>
+                  </button>
+                  {playCorrect && (
+                    <button onClick={() => setPlayWrong((v) => !v)} role="switch" aria-checked={playWrong} className="flex items-center justify-between w-full p-3 mt-2 rounded-xl transition-colors cursor-pointer" style={{border:'1px solid var(--border)'}}>
+                      <div className="text-left">
+                        <div className="text-sm font-medium" style={{color:'var(--ink)'}}>Play wrong notes too</div>
+                        <div className="text-xs mt-0.5" style={{color:'var(--sub)'}}>Hear every key you press, right or wrong</div>
+                      </div>
+                      <div className="w-10 h-6 rounded-full relative transition-colors shrink-0" style={{background: playWrong ? 'var(--accent)' : SWITCH_OFF}}>
+                        <div className={`absolute top-1 w-4 h-4 rounded-full bg-white transition-all ${playWrong ? 'left-5' : 'left-1'}`} />
+                      </div>
+                    </button>
+                  )}
+                </div>
+              )}
+
               <div className="mb-5">
                 <button onClick={() => setAnyOctave((v) => !v)} className="flex items-center justify-between w-full p-3 rounded-xl transition-colors cursor-pointer" style={{border:'1px solid var(--border)'}}>
                   <div className="text-left">
                     <div className="text-sm font-medium" style={{color:'var(--ink)'}}>Any octave</div>
                     <div className="text-xs mt-0.5" style={{color:'var(--sub)'}}>C3 matches target C4, etc.</div>
                   </div>
-                  <div className="w-10 h-6 rounded-full relative transition-colors" style={{background: anyOctave ? 'var(--accent)' : 'var(--panel)'}}>
+                  <div className="w-10 h-6 rounded-full relative transition-colors" style={{background: anyOctave ? 'var(--accent)' : SWITCH_OFF}}>
                     <div className={`absolute top-1 w-4 h-4 rounded-full bg-white transition-all ${anyOctave ? 'left-5' : 'left-1'}`} />
+                  </div>
+                </button>
+              </div>
+
+              <div className="mb-5">
+                <button onClick={() => setShowNoteNames((v) => !v)} role="switch" aria-checked={showNoteNames} className="flex items-center justify-between w-full p-3 rounded-xl transition-colors cursor-pointer" style={{border:'1px solid var(--border)'}}>
+                  <div className="text-left">
+                    <div className="text-sm font-medium" style={{color:'var(--ink)'}}>Show Note Names</div>
+                    <div className="text-xs mt-0.5" style={{color:'var(--sub)'}}>Names like C4, E4 on the hints bar</div>
+                  </div>
+                  <div className="w-10 h-6 rounded-full relative transition-colors shrink-0" style={{background: showNoteNames ? 'var(--accent)' : SWITCH_OFF}}>
+                    <div className={`absolute top-1 w-4 h-4 rounded-full bg-white transition-all ${showNoteNames ? 'left-5' : 'left-1'}`} />
                   </div>
                 </button>
               </div>
@@ -1806,7 +1878,7 @@ function App() {
                     <div className="text-sm font-medium" style={{color:'var(--ink)'}}>Autoscroll</div>
                     <div className="text-xs mt-0.5" style={{color:'var(--sub)'}}>Keep the current bar visible during playback</div>
                   </div>
-                  <div className="w-10 h-6 rounded-full relative transition-colors" style={{background: autoscroll ? 'var(--accent)' : 'var(--panel)'}}>
+                  <div className="w-10 h-6 rounded-full relative transition-colors" style={{background: autoscroll ? 'var(--accent)' : SWITCH_OFF}}>
                     <div className={`absolute top-1 w-4 h-4 rounded-full bg-white transition-all ${autoscroll ? 'left-5' : 'left-1'}`} />
                   </div>
                 </button>
